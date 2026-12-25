@@ -79,6 +79,9 @@ clojure -M:test
 The root `deps.edn` links the modules through local dependencies. Runtime
 module dependencies do not include development tooling.
 
+[JMH benchmarks](bench/README.md) measure runtime and allocations. PR checks
+compare base/head on the same runner and publish an informational job summary.
+
 ## Licence
 
 MIT, like the Go source. Third-party dependencies and bundled UI assets retain

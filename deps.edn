@@ -10,19 +10,24 @@
         clojure-libs/sftp {:local/root "protocols/sftp"}
         clojure-libs/torrent {:local/root "protocols/torrent"}}
  :aliases
- {:test {:extra-paths ["test" "functionalish/test" "data/test" "sql/test" "api-docs/test"
+ {:test {:extra-paths ["test" "bench" "functionalish/test" "data/test" "sql/test" "api-docs/test"
                        "protocols/ftp/test" "protocols/irc/test"
                        "protocols/sftp/test" "protocols/torrent/test"]
          :extra-deps {com.h2database/h2 {:mvn/version "2.3.232"}
                       org.slf4j/slf4j-nop {:mvn/version "1.7.36"}}
          :main-opts ["-m" "test-runner"]}
   :check {:main-opts ["-m" "check"]}
+  :bench {:extra-paths ["bench"]
+          :extra-deps {org.openjdk.jmh/jmh-core {:mvn/version "1.37"}
+                       org.openjdk.jmh/jmh-generator-annprocess {:mvn/version "1.37"}}
+          :main-opts ["-m" "benchmarks"]}
+  :bench-report {:extra-paths ["bench"] :main-opts ["-m" "benchmark-report"]}
   :lint {:extra-deps {clj-kondo/clj-kondo {:mvn/version "2023.12.15"}}
          :main-opts ["-m" "clj-kondo.main" "--lint" "functionalish" "data" "sql"
-                     "api-docs" "protocols" "dev" "test"]}
+                     "api-docs" "protocols" "dev" "test" "bench"]}
   :fmt {:extra-deps {cljfmt/cljfmt {:mvn/version "0.8.2"}}
         :main-opts ["-m" "cljfmt.main" "fix" "functionalish" "data" "sql"
-                    "api-docs" "protocols" "dev" "test"]}
+                    "api-docs" "protocols" "dev" "test" "bench"]}
   :fmt-check {:extra-deps {cljfmt/cljfmt {:mvn/version "0.8.2"}}
               :main-opts ["-m" "cljfmt.main" "check" "functionalish" "data" "sql"
-                          "api-docs" "protocols" "dev" "test"]}}}
+                          "api-docs" "protocols" "dev" "test" "bench"]}}}
