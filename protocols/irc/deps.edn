@@ -1,0 +1,11 @@
+{:paths ["src"]
+ :mvn/repos {"central" {:url "https://repo.maven.apache.org/maven2/"}}
+ :deps {org.clojure/clojure {:mvn/version "1.12.7"}
+        com.ongres.scram/client {:mvn/version "2.1"}
+        org.mindrot/jbcrypt {:mvn/version "0.4"}
+        org.tomlj/tomlj {:mvn/version "1.1.1"}}
+ :aliases {:test {:extra-paths ["test" "../../dev"]
+                  :main-opts ["-m" "test-runner" "test"]}
+           :ircd {:main-opts ["-m" "clojure-libs.protocols.irc.cli" "ircd"]}
+           :ircb {:main-opts ["-m" "clojure-libs.protocols.irc.cli" "ircb"]}
+           :ircx {:main-opts ["-m" "clojure-libs.protocols.irc.cli" "ircx"]}}}

@@ -1,0 +1,28 @@
+{:paths ["dev"]
+ :mvn/repos {"central" {:url "https://repo.maven.apache.org/maven2/"}}
+ :deps {org.clojure/clojure {:mvn/version "1.12.7"}
+        clojure-libs/functionalish {:local/root "functionalish"}
+        clojure-libs/data {:local/root "data"}
+        clojure-libs/sql {:local/root "sql"}
+        clojure-libs/api-docs {:local/root "api-docs"}
+        clojure-libs/ftp {:local/root "protocols/ftp"}
+        clojure-libs/irc {:local/root "protocols/irc"}
+        clojure-libs/sftp {:local/root "protocols/sftp"}
+        clojure-libs/torrent {:local/root "protocols/torrent"}}
+ :aliases
+ {:test {:extra-paths ["test" "functionalish/test" "data/test" "sql/test" "api-docs/test"
+                       "protocols/ftp/test" "protocols/irc/test"
+                       "protocols/sftp/test" "protocols/torrent/test"]
+         :extra-deps {com.h2database/h2 {:mvn/version "2.3.232"}
+                      org.slf4j/slf4j-nop {:mvn/version "1.7.36"}}
+         :main-opts ["-m" "test-runner"]}
+  :check {:main-opts ["-m" "check"]}
+  :lint {:extra-deps {clj-kondo/clj-kondo {:mvn/version "2023.12.15"}}
+         :main-opts ["-m" "clj-kondo.main" "--lint" "functionalish" "data" "sql"
+                     "api-docs" "protocols" "dev" "test"]}
+  :fmt {:extra-deps {cljfmt/cljfmt {:mvn/version "0.8.2"}}
+        :main-opts ["-m" "cljfmt.main" "fix" "functionalish" "data" "sql"
+                    "api-docs" "protocols" "dev" "test"]}
+  :fmt-check {:extra-deps {cljfmt/cljfmt {:mvn/version "0.8.2"}}
+              :main-opts ["-m" "cljfmt.main" "check" "functionalish" "data" "sql"
+                          "api-docs" "protocols" "dev" "test"]}}}

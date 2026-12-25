@@ -1,0 +1,7 @@
+{:paths ["src"]
+ :deps {org.clojure/clojure {:mvn/version "1.12.7"}}
+ :aliases {:test {:extra-paths ["test" "../../dev"]
+                  :main-opts ["-m" "test-runner" "test"]}
+           :cli {:main-opts ["-m" "clojure-libs.protocols.torrent.cli"]}
+           :demo {:extra-paths ["test"]
+                  :main-opts ["-m" "clojure-libs.protocols.torrent.fixture"]}}}

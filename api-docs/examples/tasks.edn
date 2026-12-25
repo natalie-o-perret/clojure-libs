@@ -1,0 +1,18 @@
+{:info {:title "Tasks" :version "1.0.0"}
+ :servers [{:url "https://example.com" :description "Example server"}]
+ :components {:schemas {"Task" {:type "object"
+                                :properties {"id" {:type "integer" :readOnly true}
+                                             "title" {:type "string" :minLength 1}}
+                                :required ["id" "title"]}}}
+ :routes [{:method :get :path "/tasks/{id}"
+           :parameters [{:name "id" :in :path :schema {:type "integer"}}]
+           :summary "Find a task" :operationId "getTask" :tags ["tasks"]
+           :output {:$ref "#/components/schemas/Task"}
+           :responses {"404" {:description "Task not found"}}}
+          {:method :post :path "/tasks"
+           :request-body {:schema {:type "object"
+                                    :properties {"title" {:type "string" :minLength 1}}
+                                    :required ["title"]}}
+           :output {:$ref "#/components/schemas/Task"}}
+          {:method :delete :path "/tasks/{id}"
+           :parameters [{:name "id" :in :path :schema {:type "integer"}}]}]}

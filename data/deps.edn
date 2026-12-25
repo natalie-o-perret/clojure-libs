@@ -1,0 +1,9 @@
+{:paths ["src"]
+ :deps {org.clojure/clojure {:mvn/version "1.12.7"}
+        com.fasterxml.jackson.core/jackson-core {:mvn/version "2.20.1"}
+        org.yaml/snakeyaml {:mvn/version "2.7"}
+        com.electronwill.night-config/toml {:mvn/version "3.8.2"}
+        com.google.zxing/core {:mvn/version "3.5.3"}
+        com.google.zxing/javase {:mvn/version "3.5.3"}}
+ :aliases {:test {:extra-paths ["test" "../dev"]
+                  :main-opts ["-m" "test-runner" "test"]}}}
