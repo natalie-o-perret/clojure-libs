@@ -1,6 +1,9 @@
 {:paths ["src"]
  :mvn/repos {"central" {:url "https://repo.maven.apache.org/maven2"}}
- :deps {org.clojure/clojure {:mvn/version "1.12.7"}}
+ :deps {org.clojure/clojure {:mvn/version "1.12.7"}
+        org.apache.sshd/sshd-core {:mvn/version "2.21.0"}
+        net.i2p.crypto/eddsa {:mvn/version "0.3.0"}}
  :aliases {:test {:extra-paths ["test" "../../dev"]
                   :main-opts ["-m" "test-runner" "test"]}
-           :subsystem {:main-opts ["-m" "clojure-libs.protocols.sftp.main"]}}}
+           :subsystem {:main-opts ["-m" "clojure-libs.protocols.sftp.main"]}
+           :daemon {:main-opts ["-m" "clojure-libs.protocols.sftp.daemon-main"]}}}

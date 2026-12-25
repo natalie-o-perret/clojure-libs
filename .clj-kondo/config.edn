@@ -1,0 +1,2 @@
+{:config-paths ["../protocols/sftp/.clj-kondo"]
+ :lint-as {clojure-libs.protocols.ftp.client/with-client clojure.core/with-open}}

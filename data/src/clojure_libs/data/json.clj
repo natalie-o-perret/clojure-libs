@@ -1,9 +1,11 @@
 (ns clojure-libs.data.json
   (:refer-clojure :exclude [format])
   (:require [clojure-libs.data.internal :as internal])
-  (:import [com.fasterxml.jackson.core JsonFactory JsonGenerator JsonParser JsonToken StreamReadConstraints]
+  (:import [com.fasterxml.jackson.core JsonFactory JsonGenerator JsonParser JsonParser$Feature JsonToken StreamReadConstraints]
            [com.fasterxml.jackson.core.util DefaultIndenter DefaultPrettyPrinter Separators Separators$Spacing]
-           [java.io StringWriter]))
+           [java.io IOException InputStream Reader StringReader StringWriter]
+           [java.nio ByteBuffer CharBuffer]
+           [java.nio.charset CharacterCodingException CodingErrorAction StandardCharsets]))
 
 (def eof internal/eof)
 
@@ -113,12 +115,91 @@
                  (and quoted? (= ch \\) (not escaped?))))))
     (str out)))
 
-(defn new-decoder "Return a zero-arg decoder. EOF is clojure-libs.data.internal/eof." [input]
-  (let [parser (.createParser factory ^String (internal/text input))]
+(defn- utf8-reader [^InputStream input]
+  (let [decoder (doto (.newDecoder StandardCharsets/UTF_8)
+                  (.onMalformedInput CodingErrorAction/REPORT)
+                  (.onUnmappableCharacter CodingErrorAction/REPORT))
+        bytes (doto (ByteBuffer/allocate 4096) (.limit 0))
+        chars (doto (CharBuffer/allocate 4096) (.limit 0))
+        ended? (volatile! false)
+        error (volatile! nil)]
+    (proxy [Reader] []
+      (read [buffer offset length]
+        (when-not (.hasRemaining chars)
+          (when @error (throw @error))
+          (.clear chars)
+          (loop []
+            (let [result (.decode decoder bytes chars @ended?)]
+              ;; Return the valid prefix before surfacing a later malformed UTF-8 sequence.
+              (when (.isError result)
+                (try (.throwException result)
+                     (catch CharacterCodingException failure (vreset! error failure))))
+              (if (or (pos? (.position chars)) @error @ended?)
+                (.flip chars)
+                (do
+                  (.compact bytes)
+                  (let [n (.read input (.array bytes) (.position bytes) (.remaining bytes))]
+                    (cond
+                      (neg? n) (vreset! ended? true)
+                      (zero? n) (throw (IOException. "InputStream returned zero bytes"))
+                      :else (.position bytes (+ (.position bytes) n))))
+                  (.flip bytes)
+                  (recur))))))
+        (let [n (int (min length (.remaining chars)))]
+          (cond
+            (pos? n) (do (.get chars buffer offset n) n)
+            @error (throw @error)
+            :else -1)))
+      (close [] nil))))
+
+(defn- decoder-reader [input consumed ceiling]
+  (let [^Reader source
+        (cond
+          (or (string? input) (bytes? input)) (StringReader. (internal/text input))
+          (instance? Reader input) input
+          (instance? InputStream input) (utf8-reader input)
+          :else (throw (ex-info "Expected text, UTF-8 bytes, Reader or InputStream" {})))]
+    (proxy [Reader] []
+      (read [buffer offset length]
+        (let [remaining (- @ceiling @consumed)]
+          (when-not (pos? remaining)
+            (throw (ex-info "JSON value exceeds the character limit" {})))
+          (let [n (.read source buffer offset (int (min length remaining 4096)))]
+            (when (pos? n) (vswap! consumed + n))
+            n)))
+      (close [] nil))))
+
+(defn new-decoder
+  "Return a lazy, incremental zero-arg decoder. EOF is clojure-libs.data.internal/eof.
+   Each decode consumes at most 8 Mi UTF-16 chars, including separators. Caller streams stay open."
+  [input]
+  (let [limit internal/max-input-chars
+        consumed (volatile! 0)
+        ceiling (volatile! (+ limit 4096))
+        state (volatile! nil)
+        parser (delay (doto (.createParser factory ^Reader (decoder-reader input consumed ceiling))
+                        (.disable JsonParser$Feature/AUTO_CLOSE_SOURCE)))]
     (fn []
-      (if (.nextToken parser)
-        (read-node parser false)
-        (do (.close parser) eof)))))
+      (cond
+        (= eof @state) eof
+        (instance? Exception @state) (throw @state)
+        :else
+        (try
+          (let [^JsonParser parser @parser
+                start (.getCharOffset (.currentLocation parser))]
+            ;; Jackson may buffer ahead, but the allowance resets at each consumed value.
+            (vreset! ceiling (+ start limit 4096))
+            (let [value (if (.nextToken parser) (read-node parser false) eof)]
+              (when (> (- (.getCharOffset (.currentLocation parser)) start) limit)
+                (throw (ex-info "JSON value exceeds the character limit" {})))
+              (when (= eof value)
+                (.close parser)
+                (vreset! state eof))
+              value))
+          (catch Exception error
+            (vreset! state error)
+            (when (realized? parser) (.close ^JsonParser @parser))
+            (throw error)))))))
 
 (defn new-encoder "Return a function that writes one newline-terminated JSON value." [output]
   (fn [value] (internal/write-text! output (str (marshal value) "\n"))))

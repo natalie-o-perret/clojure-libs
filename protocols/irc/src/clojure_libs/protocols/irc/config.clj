@@ -32,7 +32,7 @@
 (def common-fields #{:bind :port :name :tls :max-clients :read-timeout-ms :registration-timeout-ms
                      :handshake-timeout-ms :queue-size :allow-insecure-auth? :allow-insecure-auth :need-client-auth? :need-client-auth})
 (def server-fields (into common-fields #{:network :motd :accounts :password-hash :require-auth? :require-auth
-                                         :history-limit :max-channels :max-channels-per-user}))
+                                         :history-limit :max-channels :max-channels-per-user :opers :sts :tls-port :tls-bind}))
 (def bouncer-fields (into common-fields #{:users :history-limit :replay-limit :max-channels-per-network}))
 (def client-fields #{:host :port :nick :user :realname :password :tls? :tls-enabled :tls :sasl :channels
                      :requested-caps :disable-default-caps? :disable-default-caps :allow-insecure-auth? :allow-insecure-auth
@@ -47,7 +47,7 @@
 (defn- flags [value]
   (reduce (fn [m key]
             (if (contains? m key) (-> m (assoc (keyword (str (name key) "?")) (get m key)) (dissoc key)) m))
-          value [:allow-insecure-auth :require-auth :need-client-auth :disable-default-caps :auto-reconnect]))
+          value [:allow-insecure-auth :require-auth :need-client-auth :disable-default-caps :auto-reconnect :auto-connect :preload]))
 
 (defn- names-to-strings [m]
   (when m (into {} (map (fn [[key value]] [(if (keyword? key) (name key) key) value]) m))))
@@ -61,17 +61,19 @@
     (do (reject-unknown! tls-options #{:key-store :key-password :trust-store :trust-password})
         (-> value (dissoc :tls) (assoc :ssl-context (transport/tls-context tls-options)))) value))
 
-(defn- client-config [value]
-  (let [value (fields value)]
-    (reject-unknown! value client-fields)
-    (let [value (flags value) value (cond-> value (:tls-enabled value) (assoc :tls? true))]
-      (cond-> (dissoc (tls value) :tls-enabled) (:tls value) (assoc :tls? true)))))
+(defn- client-config
+  ([value] (client-config value false))
+  ([value network?]
+   (let [value (fields value)]
+     (reject-unknown! value (if network? (into client-fields #{:auto-connect? :auto-connect}) client-fields))
+     (let [value (flags value) value (cond-> value (:tls-enabled value) (assoc :tls? true))]
+       (cond-> (dissoc (tls value) :tls-enabled) (:tls value) (assoc :tls? true))))))
 
 (defn- user-config [user]
   (let [user (fields user)]
     (reject-unknown! user #{:password-hash :networks})
     (update user :networks #(into {} (for [[network options] (names-to-strings %)]
-                                       [network (client-config options)])))))
+                                       [network (client-config options true)])))))
 
 (defn prepare
   "Validates supported fields. Go-only options fail explicitly instead of being silently ignored."
@@ -85,11 +87,11 @@
              :server
              (do (reject-unknown! options server-fields)
                  (-> (flags options)
-                     (update :accounts #(server/validate-accounts
-                                         (into {} (for [[name account] (names-to-strings %)
-                                                        :let [account (fields account)]]
-                                                    (do (reject-unknown! account #{:password-hash}) [name account])))))
-                     tls))
+                     (update :accounts #(into {} (for [[name account] (names-to-strings %)] [name (fields account)])))
+                     (update :opers #(into {} (for [[name oper] (names-to-strings %)] [name (fields oper)])))
+                     (cond-> (:sts options) (update :sts #(flags (fields %))))
+                     tls
+                     server/validate-options))
              :client (client-config options)
              :bouncer
              (do (reject-unknown! options bouncer-fields)
@@ -97,7 +99,8 @@
                      (update :users #(server/validate-accounts
                                       (into {} (for [[name user] (names-to-strings %)] [name (user-config user)]))))))
              :xdcc
-             (do (reject-unknown! options #{:bot :pack :dest :channel :list? :list :timeout-ms :allow-private-dcc? :allow-private-dcc})
+             (do (reject-unknown! options #{:bot :pack :dest :channel :list? :list :timeout-ms :allow-private-dcc? :allow-private-dcc
+                                            :offset :max-bytes :bind :port :advertise-address})
                  (cond-> options
                    (contains? options :list) (-> (assoc :list? (:list options)) (dissoc :list))
                    (contains? options :allow-private-dcc) (-> (assoc :allow-private-dcc? (:allow-private-dcc options)) (dissoc :allow-private-dcc)))))])))

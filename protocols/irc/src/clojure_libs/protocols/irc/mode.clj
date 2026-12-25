@@ -25,6 +25,11 @@
 
 (def empty-set {:flags #{} :args {} :lists {}})
 
+(def channel-flags (set "imnsptrzcCSGNufjQKLPOART"))
+(def channel-types
+  (merge (zipmap channel-flags (repeat :flag))
+         (zipmap [\k \l] (repeat :argument)) (zipmap [\b \e \I] (repeat :list))))
+
 (defn apply-change
   "Pure mode state update. Classification is explicit and unknown modes are rejected."
   [state {:keys [mode add? arg]} types]

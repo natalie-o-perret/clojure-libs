@@ -159,6 +159,23 @@ For joined errors, `ex-cause` returns the 1st error and `.getSuppressed` returns
 (p/map expensive-fn input {:workers 4 :cancel-token token}) ; throws the cancellation cause
 ```
 
+`cancellation-token` also accepts a `java.time.Instant` deadline or a `java.time.Duration`
+timeout starting at token creation. Both use monotonic elapsed time after creation.
+Expiry is observed by `cancellation-cause`, `check-cancelled!`, `cancel!` and pipeline checkpoints,
+without a scheduler or background thread. An expired token retains one original `TimeoutException`
+with message `taskseq: deadline exceeded`. Use `cancellation-cause`, not raw dereferencing, to observe expiry.
+The 1st recorded cause wins. Manual cancellation before expiry stays the cause after the deadline.
+`cancel!` checks expiry before recording a new manual cause, so an already expired deadline wins.
+Create a fresh token for each consumption when a fresh timeout is needed.
+
+```clojure
+(def timeout-token (t/cancellation-token (java.time.Duration/ofSeconds 5)))
+(def deadline-token
+  (t/cancellation-token (.plusSeconds (java.time.Instant/now) 5)))
+(t/to-vector pipeline timeout-token)
+(p/map expensive-fn input {:workers 4 :cancel-token deadline-token})
+```
+
 Parallel operations materialise finite input, divide it into balanced chunks and use at most
 `:workers` threads. The default is the JVM's available processor count.
 Zero and negative worker counts use that default.
@@ -166,7 +183,7 @@ Results and groups retain source order, but side effects run concurrently.
 `reduce` requires an associative function and returns an Option.
 Worker exceptions propagate, cancel outstanding futures and shut down the operation's executor.
 Predicate searches stop scheduling callbacks within chunks once a match is observed.
-Explicit cancellation also interrupts outstanding workers.
+Observed cancellation or deadline expiry also interrupts outstanding workers.
 
 ## Parity and limits
 
@@ -176,7 +193,8 @@ Explicit cancellation also interrupts outstanding workers.
 - Clojure lazy sequences cache realised values and may evaluate chunked inputs ahead.
   Task pipelines are reusable, but lifting a cached sequence does not rerun its source side effects.
   Use a custom task source when exact pull counts, fresh I/O or resource ownership matter.
-- Go contexts and their deadlines are not ported. Tokens provide explicit cancellation causes.
+- Tokens support cooperative deadlines, not Go context parents, values, done channels or timer notifications.
+  An absolute Instant is converted once at token creation, so later wall-clock changes do not move it.
   Cancellation is cooperative between callbacks. It cannot force blocked, non-cooperative code to stop.
   Callbacks should check the token and honour thread interruption during long work.
 - Core `interleave` stops at the shorter input. Upstream can emit one extra element from its 1st input.

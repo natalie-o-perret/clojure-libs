@@ -2,7 +2,7 @@
 
 A staged Clojure port of `natalie-o-perret/go-libs/protocols/irc` at
 `71d13e4567caa8d5edbb2cd3ec5382b40a54f0f7`.
-The client, standalone server, account-isolated bouncer and active DCC transfers
+The client, standalone server, account-isolated bouncer and active/passive DCC transfers
 run over real sockets. This is not yet a full replacement for the Go ircd.
 
 Requires Clojure 1.12.7 and JDK 21. Dependencies are pinned in `deps.edn`.
@@ -58,6 +58,10 @@ Each reconnect gets fresh CAP and SASL state. The receive queue drops its oldest
 message when full and increments `:dropped`. Callback delivery is separate from
 that queue. Callbacks run on the reader thread, must not block, and exceptions
 are retained as `:callback-error` without killing unrelated handlers.
+During registration, nickname collisions try distinct numbered candidates within
+the 30-character limit, with at most 29 retries. A collision after registration
+does not change the nickname automatically. CAP requests are split to fit wire
+limits and wait for every outstanding response before starting SASL or ending CAP.
 
 ## TLS and authentication
 
@@ -106,6 +110,20 @@ tests or a separately secured transport. It is not a TLS replacement.
 The ircd and bouncer also require TLS or this explicit opt-in when credentials
 are configured. EXTERNAL always requires TLS.
 
+Operators are separate from login accounts: configure
+`:opers {"root" {:password-hash hash}}` and authenticate with OPER.
+Setting user mode `+o` cannot grant operator privileges.
+Accounts can additionally set `:name` for the displayed account identity and
+`:host` for a login vhost.
+
+`:ssl-context` alone keeps the listener TLS-only. To serve both transports,
+also set `:tls-port` and optionally `:tls-bind`. `:port` then selects the plaintext
+listener. Credentials still require TLS unless explicitly allowed otherwise.
+An optional `:sts {:port 6697 :duration-seconds 3600 :hostnames ["irc.example.org"]}`
+advertises a TLS upgrade on plaintext and a duration policy only for matching
+TLS SNI names. `:preload? true` adds preload to a positive-duration policy.
+STS is a CAP advertisement, not a requestable capability.
+
 ## Bouncer
 
 ```clojure
@@ -127,9 +145,11 @@ Networks are never implicitly shared between accounts. Two users can both name
 a network `work` without sharing a connection or reading each other's private
 messages. They must choose distinct upstream nicknames if using the same ircd.
 
-The first authenticated downstream starts its upstream. It stays connected when
-all downstreams detach and automatically reconnects after failure. Configured and
-downstream-requested channels are rejoined. Downstream QUIT detaches only that
+The first authenticated downstream starts its upstream. Set `:auto-connect? true`
+on a network to start it with the bouncer instead. It stays connected when all
+downstreams detach and automatically reconnects after failure. Configured and
+downstream-requested channels are rejoined, retaining keys from downstream JOINs.
+JOIN 0 clears the desired channel list. Downstream QUIT detaches only that
 device. All devices for one account/network share the upstream nickname, channel
 membership and nick changes. The initially requested downstream nick is replaced
 by that shared identity in `001`.
@@ -141,18 +161,25 @@ messages per account/network by default, not 500 per target. `:history-limit` an
 Local CHATHISTORY queries select one conversation from that account's ring.
 Channel queries require current membership. Automatic attach replay is unbatched.
 Explicit CHATHISTORY replies use BATCH and keep the original message IDs.
+TARGETS lists recent conversations within exclusive timestamp bounds, excluding
+channels the user has left. Completion markers depend on `draft/chathistory`,
+not on the separate `message-tags` capability.
 History disappears when the process stops.
 
-The bouncer advertises only `server-time`, `message-tags`, `echo-message`,
-`multi-prefix`, `batch` and `draft/chathistory`. Authentication is downstream PASS,
-not downstream SASL. Upstream SASL supports all four client mechanisms.
+The bouncer advertises `server-time`, `message-tags`, `echo-message`, `multi-prefix`,
+`batch`, `draft/chathistory`, `away-notify`, `extended-join`, `setname`, `cap-notify`,
+`invite-notify`, `account-notify`, `account-tag` and `chghost`.
+Authentication is downstream PASS, not downstream SASL.
+Upstream SASL supports all four client mechanisms.
 CAP is terminated separately on both sides, not blindly proxied.
-Away/account/host notifications and extended JOIN data are not bridged.
+Notifications, batches and extended JOIN data are rendered for each downstream's
+capabilities. Registered commands are forwarded upstream except for local
+authentication, CAP, keepalive, detach and history handling.
 While the upstream is reconnecting, forwarding returns `263` instead of silently
-queuing commands. JOIN keys are not retained for reconnect.
+queuing commands.
 Each upstream registration's initial MOTD is suppressed. Explicit MOTD replies
 are forwarded, including repeated requests after a reconnect.
-The nickname cache tracks JOIN, PART, QUIT, NICK, KICK, NAMES and MODE o/v.
+The nickname cache tracks JOIN, PART, QUIT, NICK, KICK, NAMES and MODE q/a/o/h/v.
 It does not promise a full mode snapshot for every upstream ircd dialect.
 Call `bouncer/stop!` to close downstreams and all owned upstream connections.
 
@@ -180,7 +207,7 @@ Send the returned `:ctcp` body to the intended recipient with PRIVMSG.
 The destination directory must exist. The default receive policy rejects
 private, loopback and local-link addresses.
 Cancel the session if a caller stops waiting. Socket I/O and accept time out too.
-Active transfers validate cumulative four-byte big-endian ACKs, exact advertised
+Transfers validate cumulative four-byte big-endian ACKs, exact advertised
 size, configured byte limits and resume offsets. New downloads use CREATE_NEW,
 so existing files and symlinks are not overwritten. Explicit `:offset` requires
 an existing regular destination of exactly that size and does not follow symlinks.
@@ -189,19 +216,31 @@ Use a trusted destination directory, not one another local user can replace.
 
 Offers support quoted filenames, integer or dotted IPv4, unknown sizes and
 passive tokens. Filenames cannot contain path separators, controls or quotes.
-Passive SEND offers parse, but passive transfer negotiation is not implemented.
-RESUME/ACCEPT parse and format. The caller must negotiate them before passing the
-same `:offset` to sender and receiver. Files above 4 GiB minus one byte and IPv6
-DCC addresses are unsupported. Downloads default to a 1 GiB maximum.
+Sizes and offsets support signed 64-bit values. ACKs wrap at 32 bits and are
+checked against the actual progress. Downloads default to a 1 GiB maximum.
+IPv6 DCC addresses remain unsupported.
 Provide an explicit `:allow-address?` predicate only for an intentionally accepted
 private-address transfer. Offers never trigger automatic downloads in the library.
 DCC is unauthenticated plaintext. A listening offer can be claimed by another
 reachable peer, so bind narrowly and share only intended files.
 
+For passive transfers or negotiated RESUME/ACCEPT, create one `dcc/manager` per
+IRC connection and route incoming messages through `dcc/handle-message!`.
+Pass the same `:manager`, the remote `:peer` nickname, current `:local-nick` and
+`:send-message! #(client/send! c %)` to `send!` or `receive!`.
+`:origin` can pin the expected prefix from the accepted offer.
+`:passive? true` on `send!` creates a token-owned passive offer.
+An explicit receive `:offset` negotiates RESUME/ACCEPT when these options are
+present. Without negotiation options, both sides must already agree on the offset.
+Responses must match the peer, origin, filename, token, port and offset as applicable.
+Unsolicited offers do not start transfers. `dcc/close!` cancels a manager's sessions.
+
 `xdcc/bot`, `add-pack!`, `handle-request!` and `close!` provide opt-in pack serving
 with bounded concurrent slots. The bot serves only local files explicitly added
 by the application. LIST notices use the iroffer/SysReset pack format.
 The bot's Gets counter counts started offers, not confirmed completed downloads.
+`xdcc/handle-message!` routes negotiation responses and direct pack requests.
+Send each returned response map. Its callback sends later negotiation replies.
 
 ## Configuration
 
@@ -240,9 +279,13 @@ Example `download.edn` for ircx:
 Replace `:pack` with `:list? true` to collect LIST notices until the timeout.
 The downloader accepts DCC offers only from the requested bot nick.
 `:allow-private-dcc? true` explicitly permits private-address offers.
+`:offset` resumes an existing exact-size prefix, and `:max-bytes` sets the download
+limit. `:bind`, `:port` and `:advertise-address` configure the passive receiver's
+listener. The downloader routes passive and RESUME/ACCEPT responses automatically.
 Configuration files are limited to 1 MiB. EDN reader evaluation and custom tags
 are disabled. Unknown fields fail explicitly. The Go TOML schema, global network
-list, PEM options, OPER accounts and STS options are not accepted as aliases.
+list and PEM options are not accepted as aliases. Server OPER accounts and STS
+use the maps described above, with underscore keys in TOML.
 
 ## Limits and failure behaviour
 
@@ -254,6 +297,9 @@ list, PEM options, OPER accounts and STS options are not accepted as aliases.
 - Defaults are 128 peers, 256 queued writes, a 10-second connect/TLS/registration
   timeout and a 180-second read-idle timeout. A full writer queue closes that peer.
   Socket close interrupts blocked I/O. There is no separate per-write deadline.
+  Server closes drain queued replies in order for up to 1 second, including final
+  ERROR delivery. Full queues, write failures and expiry still force closure and
+  can discard queued output. Immediate stop remains immediate.
 - The server limits channels to 1,024 globally and 32 per client, with 100 entries
   per channel list mode. Bouncer networks default to 32 channels and cap cached
   NAMES membership at 4,096 per channel. Oversized upstream state closes and
@@ -284,27 +330,28 @@ list, PEM options, OPER accounts and STS options are not accepted as aliases.
 | Ring buffer and memory history | Thread-safe fixed-capacity ring, snapshots and bounded account/network/target store |
 | Client | TCP/TLS, CAP LS continuation, ACK/NAK/NEW/DEL, PING/PONG, callbacks, receive queue, reconnect and shutdown |
 | Client SASL | PLAIN, EXTERNAL, SCRAM-SHA-256 and SCRAM-SHA-512, chunk framing and fail-closed required authentication |
-| Client nick collision recovery | Not ported. 433 is delivered to callers, no automatic nickname mutation |
-| Server registration | PASS, NICK, USER, CAP, SASL PLAIN, required auth, PING/PONG and QUIT |
-| Server chat/channels | JOIN and PART lists, PRIVMSG, NOTICE, TAGMSG, TOPIC, NAMES, LIST, INVITE and KICK |
-| Server channel modes | i/m/n/p/s/t, k/l, o/v and b/e/I. Ban and exception masks are enforced on JOIN |
-| Server queries | Basic WHOIS, channel WHO, AWAY, MOTD, VERSION, TIME and ISON |
-| Server history | Membership-checked channel CHATHISTORY in BATCH, server-time and stable per-process msgids |
-| Server IRCv3 caps | server-time, message-tags, batch, draft/chathistory, echo-message, multi-prefix, account-tag. SASL PLAIN only where policy permits |
-| Server administrative commands | OPER, KILL, WALLOPS, STATS, ADMIN, INFO, LUSERS, WHOWAS, USERHOST, MONITOR and SETNAME are unported and return 421 |
-| Other server extensions | User modes, halfop/owner/admin roles, vhosts, STS, labeled responses, standard replies, no-implicit-names, userhost-in-names, away/account/host notifications and extended JOIN/MONITOR are unported and not advertised |
-| Server RFC variants | JOIN 0, multi-target PRIVMSG/NOTICE, channel masks, WHO wildcards, server links and operator services are unported |
-| Bouncer | Account-owned upstreams, multiple devices, lazy connect, reconnect/rejoin, cached channel replay, bounded offline chat, local CHATHISTORY and capability filtering |
-| Advanced bouncer | Persistent/SQLite history, eager auto-connect, dynamic network administration, services/admin commands, full capability bridging and saved JOIN keys are unported |
-| DCC | CTCP, IPv4 SEND, quoted names, active send/receive, validated ACKs, explicit resume offsets, cancellation and timeouts |
-| Advanced DCC | Passive transfer negotiation, automatic RESUME/ACCEPT workflow, IPv6 and files above 4 GiB minus one byte are unported |
+| Client nick collision recovery | Bounded numbered retries during registration only, including maximum-length nicknames |
+| Server registration | PASS, NICK, USER, CAP LS 302/REQ/LIST/END, sticky cap-notify, SASL PLAIN, required auth, PING/PONG and QUIT. Pending nicks stay reserved but cannot receive user traffic or appear online |
+| Server chat/channels | JOIN/PART lists, JOIN 0, multi-target PRIVMSG/NOTICE/TAGMSG, TOPIC with setter/time, NAMES, LIST, INVITE and KICK. Message targets are limited to 32 per request |
+| Server channel modes | Enforced i/m/n/p/s/t, k/l and b/e/I masks. Membership roles q/a/o/h/v render as ~&@%+. Remaining Go channel flags retain mode state only, without invented enforcement policies or ISUPPORT advertisement |
+| Server queries | WHOIS account/oper/away/idle/signon/channel replies, visible channel and wildcard WHO, oper-only WHO, AWAY, MOTD, VERSION, TIME, ISON, USERHOST and bounded WHOWAS. Pending users and private channels stay hidden |
+| Server history | Channel membership and per-session private conversation history, all five selectors, TARGETS, batches, completion markers and labeled requests. Account tags are captured at send time, never rewritten on replay. Private histories are bounded to 128 conversation rings per session |
+| Server IRCv3 caps | All 19 concrete Go caps: server-time, message-tags, batch, draft/chathistory, echo-message, multi-prefix, away-notify, extended-join, setname, cap-notify, invite-notify, userhost-in-names, no-implicit-names, standard-replies, account-tag, account-notify, chghost, extended-monitor, labeled-response. SASL PLAIN and STS are conditional |
+| Server administrative commands | OPER, KILL, WALLOPS, STATS u, ADMIN, INFO and LUSERS are implemented. Other STATS selectors return the Go-style empty report terminator. Operator privileges require OPER, not a self-granted user mode. Final ERROR delivery uses bounded FIFO draining |
+| Other server extensions | User modes, MONITOR +/-/C/L/S with a 100-nick limit, SETNAME, account/vhost login, CHGHOST and legacy QUIT/JOIN/mode restoration, deduplicated shared/extended-monitor notifications, extended JOIN and per-recipient NAMES. r/z are server-managed user modes. Server-side SASL EXTERNAL/SCRAM are absent in Go too |
+| Server RFC variants | JOIN 0, multi-target messaging and wildcard WHO are implemented. Native channel names retain the 50-byte bound rather than Go's 64. WHOX fields, ELIST filters, CALLERID, EXTBAN matching, federation and service commands have no Go handlers and remain unadvertised or return 421 |
+| Server configuration | :opers maps names to bcrypt :password-hash. :accounts additionally accepts distinct :name and :host. Existing :ssl-context keeps TLS-only behaviour, optional :tls-port/:tls-bind add a second TLS listener beside plaintext. :sts requires :port, :duration-seconds and :hostnames, with optional :preload?. TLS policy is SNI-gated and cannot be CAP REQ'd |
+| Bouncer | Account-owned upstreams, multiple devices, lazy/eager connect, reconnect/rejoin with saved JOIN keys, cached roles and notifications, bounded offline chat, local CHATHISTORY/TARGETS and per-device capability rendering |
+| Bouncer limits | History remains in memory, as upstream. Capability bridging is explicit, not an arbitrary capability proxy. Account-owned networks replace the shared global network list |
+| DCC | CTCP, IPv4 SEND, quoted names, active/passive send/receive, owned-token negotiation, RESUME/ACCEPT, signed-64-bit sizes and offsets, wrapping ACK validation, cancellation and timeouts |
+| Advanced DCC | IPv6 is unsupported. DCC remains unauthenticated plaintext |
 | XDCC | Pack parsing/formatting, SEND/LIST requests, opt-in bot serving and slot limits |
 | Config and CLIs | EDN/TOML with explicit supported schema, PKCS12 TLS, ircd, ircb and ircx entry points |
 | Packaging | Go containers, Makefiles and standalone native binaries are not translated |
 
 Unsupported server commands return `421`, unsupported channel modes return `472`,
-and malformed peer framing closes only that connection. A basic WHO request for
-an unsupported wildcard returns an empty result, not a fabricated user list.
+and malformed peer framing closes only that connection. WHO supports visible
+channels, nickname/user/host wildcards and an operator-only filter.
 
 Tests cover source parser examples, history selectors, concurrent rings, real
 client/server chat, mode permissions, authentication isolation, TLS certificate

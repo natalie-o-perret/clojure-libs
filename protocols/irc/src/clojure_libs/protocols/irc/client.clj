@@ -5,7 +5,10 @@
             [clojure-libs.protocols.irc.transport :as transport])
   (:import [java.util.concurrent ArrayBlockingQueue TimeUnit]))
 
-(def default-caps ["server-time" "message-tags" "batch" "draft/chathistory" "echo-message" "multi-prefix" "account-tag"])
+(def default-caps
+  ["server-time" "message-tags" "batch" "echo-message" "multi-prefix" "away-notify"
+   "extended-join" "chghost" "setname" "account-tag" "draft/chathistory" "labeled-response"
+   "userhost-in-names" "invite-notify" "account-notify" "standard-replies" "extended-monitor"])
 
 (defn on! [client command handler]
   (swap! (:handlers client) update (message/upper-case command) (fnil conj []) handler)
@@ -13,7 +16,7 @@
 
 (defn send! [client msg]
   (when (:prefix msg) (throw (ex-info "Clients cannot supply a message prefix" {})))
-  (when (and (#{"PASS" "AUTHENTICATE"} (message/upper-case (:command msg)))
+  (when (and (#{"PASS" "AUTHENTICATE" "OPER"} (message/upper-case (:command msg)))
              (not (or (get-in client [:config :tls?]) (get-in client [:config :allow-insecure-auth?]))))
     (throw (ex-info "Credentials require TLS or explicit :allow-insecure-auth?" {})))
   (if-let [peer (:peer @(:state client))]
@@ -39,10 +42,11 @@
                  [name (or value "")]))))
 
 (defn- wanted [client]
-  (let [{:keys [advertised caps]} @(:state client) config (:config client)
+  (let [{:keys [advertised caps cap-pending]} @(:state client) config (:config client)
+        pending (into #{} cat cap-pending)
         mechanism (get-in config [:sasl :mechanism] "PLAIN")]
     (filterv (fn [cap]
-               (and (contains? advertised cap) (not (contains? caps cap))
+               (and (contains? advertised cap) (not (contains? caps cap)) (not (contains? pending cap))
                     (or (not= cap "sasl")
                         (empty? (get advertised cap))
                         (some #{(message/upper-case mechanism)} (str/split (get advertised cap) #",")))))
@@ -53,44 +57,79 @@
   (when (and (get-in client [:config :sasl]) (not (some #{"sasl"} (wanted client))))
     (throw (ex-info "Required SASL mechanism is not advertised" {}))))
 
+(defn- cap-batches [caps]
+  (reduce (fn [batches cap]
+            (let [batch (conj (peek batches) cap)]
+              (if (<= (message/utf8-size (str "CAP REQ :" (str/join " " batch))) 510)
+                (conj (pop batches) batch)
+                (conj batches [cap])))) [[]] caps))
+
+(defn- request-caps! [client caps]
+  (when (seq caps)
+    (let [batches (cap-batches caps)]
+      (swap! (:state client) update :cap-pending (fnil into []) (mapv set batches))
+      (doseq [batch batches] (send-command! client "CAP" "REQ" (str/join " " batch))))))
+
+(defn- cap-name [token] (str/replace token #"^-" ""))
+
+(defn- settle-caps! [client caps]
+  (swap! (:state client) update :cap-pending
+         (fn [pending] (into [] (keep #(not-empty (reduce disj % caps))) pending))))
+
+(defn- reject-sasl! [client caps]
+  (when (and (get-in client [:config :sasl]) (not (:authenticated? @(:state client))) (some #{"sasl"} caps))
+    (throw (ex-info "Required SASL capability was rejected or withdrawn" {}))))
+
+(defn- finish-caps! [client]
+  (let [{:keys [cap-phase cap-pending authenticated? caps]} @(:state client)]
+    (when (and (= :request cap-phase) (empty? cap-pending))
+      (if (and (get-in client [:config :sasl]) (not authenticated?))
+        (do
+          (when-not (contains? caps "sasl")
+            (throw (ex-info "Required SASL capability was not acknowledged" {})))
+          (let [mechanism (sasl/mechanism (get-in client [:config :sasl]))]
+            (swap! (:state client) assoc :sasl mechanism :cap-phase :sasl :sasl-buffer "")
+            (send-command! client "AUTHENTICATE" (:name mechanism))))
+        (cap-end! client)))))
+
 (defn- handle-cap! [client msg]
   (let [subcommand (message/param msg 1) text (message/trailing msg)]
     (case subcommand
-      "LS" (do
+      "LS" (when (= :ls (:cap-phase @(:state client)))
              (swap! (:state client) update :advertised merge (cap-tokens text))
              (when (> (count (:advertised @(:state client))) 128)
                (throw (ex-info "Too many advertised capabilities" {})))
              (when-not (= "*" (message/param msg 2))
                (require-sasl! client)
-               (if-let [caps (seq (wanted client))]
-                 (do (swap! (:state client) assoc :cap-phase :request)
-                     (send-command! client "CAP" "REQ" (str/join " " caps)))
-                 (cap-end! client))))
-      "ACK" (let [tokens (keys (cap-tokens text))]
+               (swap! (:state client) assoc :cap-phase :request)
+               (request-caps! client (wanted client))
+               (finish-caps! client)))
+      "ACK" (let [tokens (keys (cap-tokens text))
+                  {:keys [advertised caps cap-pending]} @(:state client)
+                  pending (into #{} cat cap-pending)]
               (doseq [token tokens]
                 (if (str/starts-with? token "-")
                   (swap! (:state client) update :caps disj (subs token 1))
-                  (swap! (:state client) update :caps conj token)))
-              (when-not (= :done (:cap-phase @(:state client)))
-                (if (get-in client [:config :sasl])
-                  (do
-                    (when-not (contains? (:caps @(:state client)) "sasl")
-                      (throw (ex-info "Required SASL capability was not acknowledged" {})))
-                    (let [mechanism (sasl/mechanism (get-in client [:config :sasl]))]
-                      (swap! (:state client) assoc :sasl mechanism :cap-phase :sasl :sasl-buffer "")
-                      (send-command! client "AUTHENTICATE" (:name mechanism))))
-                  (cap-end! client))))
-      "NAK" (if (get-in client [:config :sasl])
-              (throw (ex-info "Required capabilities rejected" {}))
-              (when-not (= :done (:cap-phase @(:state client))) (cap-end! client)))
+                  (when (and (contains? advertised token) (or (contains? pending token) (contains? caps token)))
+                    (swap! (:state client) update :caps conj token))))
+              (reject-sasl! client (map cap-name (filter #(str/starts-with? % "-") tokens)))
+              (settle-caps! client (map cap-name tokens))
+              (finish-caps! client))
+      "NAK" (let [caps (map cap-name (keys (cap-tokens text)))]
+              (reject-sasl! client caps)
+              (settle-caps! client caps)
+              (finish-caps! client))
       "NEW" (do
               (swap! (:state client) update :advertised merge (cap-tokens text))
               (when (> (count (:advertised @(:state client))) 128)
                 (throw (ex-info "Too many advertised capabilities" {})))
-              (when-let [caps (seq (remove #{"sasl"} (wanted client)))]
-                (send-command! client "CAP" "REQ" (str/join " " caps))))
-      "DEL" (doseq [cap (keys (cap-tokens text))]
-              (swap! (:state client) #(-> % (update :advertised dissoc cap) (update :caps disj cap))))
+              (request-caps! client (filter (set (keys (cap-tokens text))) (remove #{"sasl"} (wanted client)))))
+      "DEL" (let [caps (map cap-name (keys (cap-tokens text)))]
+              (doseq [cap caps]
+                (swap! (:state client) #(-> % (update :advertised dissoc cap) (update :caps disj cap))))
+              (reject-sasl! client caps)
+              (settle-caps! client caps)
+              (finish-caps! client))
       nil)))
 
 (defn- handle-authenticate! [client msg]
@@ -114,9 +153,20 @@
             (let [mechanism (:sasl @(:state client))]
               (when-not (and mechanism (:complete? @(:state mechanism)))
                 (throw (ex-info "SASL completed without verified authentication" {}))))
-            (swap! (:state client) assoc :authenticated? true :sasl nil)
-            (cap-end! client))
+            (swap! (:state client) assoc :authenticated? true :sasl nil :cap-phase :request)
+            (finish-caps! client))
     ("902" "904" "905" "906" "907") (throw (ex-info "SASL authentication failed" {:numeric (:command msg)}))
+    "433" (when (= :registering (:status @(:state client)))
+            (let [base (get-in client [:config :nick])]
+              (loop [attempt (inc (:nick-collisions @(:state client)))]
+                (when (> attempt 29) (throw (ex-info "Nickname collision limit exceeded" {})))
+                (let [suffix (str "_" attempt)
+                      nick (str (subs base 0 (min (count base) (- 30 (count suffix)))) suffix)]
+                  (if (= nick base)
+                    (recur (inc attempt))
+                    (do
+                      (swap! (:state client) assoc :nick nick :nick-collisions attempt)
+                      (send-command! client "NICK" nick)))))))
     "001" (do
             (when (and (get-in client [:config :sasl]) (not (:authenticated? @(:state client))))
               (throw (ex-info "Server registered before required SASL authentication" {})))
@@ -150,7 +200,8 @@
     (try
       (.setSoTimeout ^java.net.Socket (:socket peer) (int (:registration-timeout-ms config)))
       (swap! (:state client) assoc :peer peer :status :registering :nick (:nick config)
-             :caps #{} :advertised {} :cap-phase :ls :authenticated? false :sasl nil :sasl-buffer "")
+             :nick-collisions 0 :caps #{} :advertised {} :cap-phase :ls :cap-pending []
+             :authenticated? false :sasl nil :sasl-buffer "")
       (when @(:stopped? client) (throw (ex-info "Client stopped" {})))
       (send-command! client "CAP" "LS" "302")
       (when-let [password (:password config)] (send-command! client "PASS" password))

@@ -47,6 +47,8 @@
   (is (= "127,0,0,1,255,255" (ftp/format-port "127.0.0.1" 65535)))
   (is (= "|1|127.0.0.1|21|" (ftp/format-eprt "1" "127.0.0.1" 21)))
   (is (= "|2|::1|21|" (ftp/format-eprt 2 "::1" 21)))
+  (doseq [host ["abcdef" "deadbeef" "127" "localhost"]]
+    (is (thrown? clojure.lang.ExceptionInfo (ftp/format-eprt 2 host 2121))))
   (doseq [text ["x" "(|||0|)" "(|||65536|)" "(|||foo|)" "(||6446|)" "(|||21||)"]]
     (is (thrown? clojure.lang.ExceptionInfo (ftp/parse-epsv-reply {:code 229 :text text}))))
   (doseq [text ["(256,0,0,1,1,1)" "(127,0,0,1,-1,1)" "(127,0,0,1,0,0)" "(1,2,3)"]]

@@ -7,10 +7,10 @@
             [clojure-libs.protocols.ftp.ftpd :as ftpd]
             [clojure-libs.protocols.ftp.server :as server]
             [clojure.test :refer [deftest is testing]])
-  (:import [java.io ByteArrayInputStream ByteArrayOutputStream File]
+  (:import [java.io ByteArrayInputStream ByteArrayOutputStream File OutputStream]
            [java.net InetSocketAddress Socket]
            [java.nio.charset StandardCharsets]
-           [java.nio.file FileVisitOption Files LinkOption Path]
+           [java.nio.file FileVisitOption Files Path]
            [java.security KeyStore]
            [java.util.concurrent TimeUnit]
            [javax.net.ssl SSLContext SSLException TrustManagerFactory]))
@@ -174,7 +174,7 @@
             context (trusted-context keystore)]
         (doseq [mode [:explicit :implicit]]
           (testing (str mode)
-            (with-open [running (server/start! {:root root :host "127.0.0.1" :port 0 :users users
+            (with-open [running (server/start! {:root root :host "127.0.0.1" :port 0 :users users :active? true
                                                 :tls {:mode mode :keystore keystore :password "test-password"}})]
               (let [options (assoc (options running) :tls mode :host "localhost" :ssl-context context)]
                 (is (thrown? SSLException (ftps/connect (dissoc options :ssl-context))))
@@ -189,7 +189,12 @@
                   (is (= 200 (:code (client/command! c "PROT" "C"))))
                   (is (thrown? clojure.lang.ExceptionInfo (download c "secure.txt")))
                   (is (= 200 (:code (client/command! c "PROT" "P"))))
-                  (is (= "encrypted data" (download c "secure.txt")))))
+                  (is (= "encrypted data" (download c "secure.txt")))
+                  (.enterLocalActiveMode c)
+                  (is (upload c "active-secure.txt" "encrypted active data"))
+                  (is (= "encrypted active data" (download c "active-secure.txt")))
+                  (is (= #{"secure.txt" "active-secure.txt"} (set (map :name (client/list-files c)))))
+                  (client/delete! c "active-secure.txt")))
               (when (= mode :explicit)
                 (is (thrown? clojure.lang.ExceptionInfo
                              (client/connect (options running))))))))))))
@@ -214,9 +219,12 @@
       (let [path (io/file root "ftpd.toml")
             text (str "root = " (pr-str (str root)) "\n"
                       "[server]\nlisten = '127.0.0.1:0'\nbanner = 'TOML test'\n"
+                      "active = true\nshutdown_timeout_ms = 3000\n"
                       "[[users]]\nname = 'alice'\npassword = 'test-password'\nwrite = true\n")]
         (spit path text)
         (is (= true (-> (config/load-file path) :users first :write?)))
+        (is (= true (:active? (config/load-file path))))
+        (is (= 3000 (:shutdown-timeout-ms (config/load-file path))))
         (with-open [running (server/start! (config/parse text))]
           (is (pos? (:port (server/address running))))
           (client/with-client [c (options running)] (is (= "/" (client/pwd c)))))
@@ -238,8 +246,17 @@
                     (when port
                       (client/with-client [c {:host "127.0.0.1" :port (Long/parseLong port)
                                               :user "alice" :password "test-password"}]
+                        (.enterLocalActiveMode c)
                         (is (upload c "cli-file" "from CLI"))
-                        (is (= "from CLI" (download c "cli-file"))))))))
+                        (is (= "from CLI" (download c "cli-file")))
+                        (with-open [stream (.storeFileStream c "during-shutdown")]
+                          (.write ^OutputStream stream (.getBytes "before " StandardCharsets/UTF_8))
+                          (.flush ^OutputStream stream)
+                          (.destroy process)
+                          (is (not (.waitFor process 100 TimeUnit/MILLISECONDS)))
+                          (.write ^OutputStream stream (.getBytes "after" StandardCharsets/UTF_8)))
+                        (is (.completePendingCommand c))
+                        (is (= "before after" (slurp (io/file root "during-shutdown")))))))))
               (finally
                 (.destroy process)
                 (when-not (.waitFor process 10 TimeUnit/SECONDS)

@@ -47,14 +47,15 @@
   (boolean (re-matches #"\+?(?:[A-Za-z0-9.-]+/)?[A-Za-z0-9-]+" s)))
 
 (defn parse-prefix [s]
-  (when (or (empty? s) (re-find #"[\x00\r\n : ]" s)) (invalid! "Invalid prefix"))
-  (let [[_ nick user host] (re-matches #"([^!@]+)(?:!([^@]*))?(?:@(.+))?" s)]
+  (when (or (not (string? s)) (empty? s) (re-find #"[\x00\r\n ]" s)) (invalid! "Invalid prefix"))
+  (let [[_ nick user host] (re-matches #"([^!@:]+)(?:!([^@:]*))?(?:@(.+))?" s)]
     (when-not nick (invalid! "Invalid prefix"))
     (cond-> {:nick nick} (some? user) (assoc :user user) host (assoc :host host))))
 
 (defn format-prefix [{:keys [nick user host]}]
   (let [s (str nick (when (some? user) (str "!" user)) (when host (str "@" host)))]
-    (parse-prefix s)
+    (when-not (= (cond-> {:nick nick} (some? user) (assoc :user user) host (assoc :host host)) (parse-prefix s))
+      (invalid! "Invalid prefix components"))
     s))
 
 (defn parse [raw]

@@ -1,0 +1,2 @@
+{:hooks {:analyze-call {clojure-libs.protocols.sftp.test-support/with-directory
+                        clojure-libs.protocols.sftp.lint-hooks/with-directory}}}

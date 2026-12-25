@@ -14,18 +14,23 @@ Each module's README describes its supported surface and limitations.
 - Explicit tagged values retain option/result distinctions, including present `nil`.
 - Data schemas replace Go struct reflection for OpenAPI.
 - JDBC replaces `database/sql`. Resource-backed queries must close on early exit.
-- SFTP accepts already-authorised streams. Transport authentication remains separate.
+- SFTP's stream subsystem stays transport-independent. An optional established
+  SSH server adapter handles daemon authentication and channel lifecycle.
 
 ## Functional libraries and data
 
 - Functional helpers cover explicit options, results, accumulating validation,
   sequence additions, cancellable sequential tasks and bounded ordered parallel
-  operations. Native collections and macros replace Go-only wrappers. Context
-  deadlines, unsigned arithmetic and Go iterator caching semantics are not copied.
+  operations. Cancellation tokens accept cooperative Instant/Duration deadlines,
+  with stable causes and no background scheduler. Native collections and macros
+  replace Go-only wrappers. Parent contexts, unsigned arithmetic and Go iterator
+  caching semantics are not copied.
 - Data covers traversal, JSON/YAML/TOML/XML codecs, identifier anonymisation,
-  barcode images and pretty rendering. YAML formatting is value-based, scalar
-  resolution follows YAML 1.1, and aliases are rejected. XML uses document trees
-  and rejects DTDs. Stream decoders are bounded but buffered, not incremental.
+  barcode images and pretty rendering. YAML formatting preserves nodes, comments,
+  ordering and scalar styles, with Go-style scalar resolution. Aliases are rejected.
+  XML uses document trees and rejects DTDs. JSON Reader/InputStream decoders are
+  lazy and incremental with per-value limits and terminal errors. Other codecs
+  still buffer bounded input before decoding.
 - Pretty output is deterministic, not byte-identical to Go's terminal renderer.
   Anonymisation only covers identifier-shaped values, not complete redaction.
 
@@ -39,10 +44,12 @@ Each module's README describes its supported surface and limitations.
   EDN-to-JSON CLI. Go reflection and framework adapters become ordinary data and
   Ring adapters. Required inputs and decoding are enforced, schema constraints
   and authentication need application hooks or middleware.
-- Scalar and Swagger pages use pinned CDN assets or caller-supplied asset URLs.
-  Bundled offline assets and executable UI extensions are not ported. Generated
-  HTML is tested for escaping. Both pages were rendered locally in headless
-  Chromium with the example OpenAPI document.
+- Scalar and Swagger serve the upstream's bundled browser assets from classpath
+  resources, including their third-party notices. Explicit CDN/self-hosted URLs
+  remain available. Mount paths, asset caching and data-only Swagger request
+  headers are supported. Both pages rendered at application subpaths in headless
+  Chromium with external DNS blocked. Arbitrary executable UI extensions remain
+  application-owned, rather than accepting raw scripts or templates as options.
 
 ## FTP and FTPS
 
@@ -50,17 +57,26 @@ Each module's README describes its supported surface and limitations.
   and `ftpd` are available through Commons Net and Apache FtpServer.
 - Explicit and implicit FTPS tests transfer encrypted data and reject untrusted
   certificates, wrong hostnames, plaintext authentication and clear data channels.
-- Servers permit passive transfers only. Custom authentication callbacks and
-  graceful session draining are not ported. Root confinement assumes
-  trusted local filesystem administration, it is not an OS sandbox.
+- Custom Apache authentication/filesystem providers are supported, and active
+  transfers are opt-in with client-IP and unprivileged-port checks. Graceful
+  shutdown refuses new clients and drains existing sessions until its deadline.
+  Forced expiry can leave partial uploads. Default native root confinement assumes
+  trusted local filesystem administration, it is not an OS sandbox. Custom
+  filesystems own their confinement. Go-style pre-bound listeners and separate
+  read/write deadlines are replaced by the Apache listener and idle timeout.
 
 ## SFTP
 
 - Bounded v3 framing, binary attributes, stream/channel clients, subsystem servers
   and a confined POSIX backend are available. Tests use local pipes and channels.
-- The CLI is a raw stdin/stdout subsystem, not an SSH daemon. The embedding
-  transport must authenticate callers and verify hosts. No SSH connections were
-  used for verification.
+- The raw stdin/stdout subsystem remains available. A separate Apache MINA SSHD
+  daemon provides named-user authentication, existing host-key loading and managed
+  SFTP-only channels. Shell, exec and forwarding are disabled. The stream client
+  still needs an embedding transport that authenticates callers and verifies hosts.
+- Daemon tests call authentication/key providers directly and drive actual MINA
+  Command objects over local duplex streams. Listener and CLI lifecycle tests make
+  no connections. SSH handshake, authentication exchange and external
+  interoperability remain unverified. No SSH connections were used.
 - Client requests are serialised. Cancellation and deadlines belong to the
   transport. The backend requires `SecureDirectoryStream`, rejects symlink
   following, and implements non-recursive mkdir/rmdir and no-overwrite rename.
@@ -84,14 +100,19 @@ Each module's README describes its supported surface and limitations.
 ## IRC
 
 - Messages, modes, history, TCP/TLS clients, a standalone server, account-isolated
-  bouncers, active DCC/XDCC, EDN/TOML configuration and all three CLIs are available.
+  bouncers, active/passive DCC/XDCC, EDN/TOML configuration and all three CLIs are
+  available.
 - Clients support PLAIN, EXTERNAL, SCRAM-SHA-256 and SCRAM-SHA-512 through established
   SCRAM code and JDK primitives. The server supports PLAIN with explicit transport
   policy. TLS verification is mandatory, plaintext credentials require opt-in.
-- Advanced server administration and IRCv3 extensions, full capability bridging
-  and advanced DCC negotiation remain unported. Server authentication is PLAIN-only
-  and history is in memory. The module README contains the command-by-command
-  parity matrix.
+- Server administration, role/user modes, expanded queries and the upstream's 19
+  concrete IRCv3 capabilities are implemented, with conditional SASL and STS.
+  Bouncers bridge notifications, batch and extended JOIN data per downstream,
+  retain JOIN keys, optionally connect eagerly and answer CHATHISTORY TARGETS.
+  DCC supports owned passive tokens, RESUME/ACCEPT and signed-64-bit sizes with
+  wrapping ACK validation. IPv6 DCC is unsupported. Server authentication remains
+  PLAIN-only and history stays in memory. The module README contains the
+  command-by-command parity matrix and intentional language adaptations.
 - This checkpoint is not a production-hardened ircd. Public-network interoperability,
   flood/load behaviour and production deployment have not been verified.
 

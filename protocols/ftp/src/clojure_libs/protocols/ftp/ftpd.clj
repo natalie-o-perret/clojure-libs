@@ -29,7 +29,9 @@
                         root (assoc :root root))
               stopped (CountDownLatch. 1)
               running (server/start! options)
-              hook (Thread. ^Runnable (fn [] (server/stop! running) (.countDown stopped)))]
+              hook (Thread. ^Runnable (fn []
+                                        (try (server/shutdown! running)
+                                             (finally (.countDown stopped)))))]
           (.addShutdownHook (Runtime/getRuntime) hook)
           (try
             (let [{:keys [host port]} (server/address running)]

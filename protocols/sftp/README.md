@@ -2,7 +2,8 @@
 
 Clojure port of `natalie-o-perret/go-libs/protocols/sftp` at
 `71d13e4567caa8d5edbb2cd3ec5382b40a54f0f7`, using SFTP version 3.
-Requires Clojure 1.12.7 and Java 17 or newer. No SSH or crypto implementation.
+Requires Clojure 1.12.7 and Java 17 or newer. The daemon uses Apache MINA SSHD
+2.21.0, with its Ed25519 provider `net.i2p.crypto/eddsa` 0.3.0. No custom SSH or crypto.
 
 ## Namespaces
 
@@ -15,12 +16,14 @@ All names start with `clojure-libs.protocols.sftp.`:
 | `server` | Subsystem handler over supplied streams or a `ByteChannel` |
 | `backend` | Backend protocol and confined POSIX filesystem implementation |
 | `main` | Stdin/stdout subsystem entry point |
+| `daemon` | SFTP-only MINA SSHD server, authentication and managed subsystem factory |
+| `daemon-main` | Daemon CLI with EDN and environment/file credentials |
 
 ## Client
 
 Supply the input and output streams of an already established SFTP subsystem.
-This library does not establish SSH sessions, authenticate users or verify hosts.
-The transport provider must do those things securely before handing over streams.
+The client does not establish SSH sessions or verify hosts. Its transport provider
+must do those things securely before handing over streams.
 
 ```clojure
 (require '[clojure-libs.protocols.sftp.client :as sftp])
@@ -110,23 +113,98 @@ It honours creation permissions, but not ownership, size or timestamp changes.
 Unsupported creation attributes return status 8 rather than being ignored.
 `fstat` currently reports size only.
 
-## CLI and parity gaps
+## SSH daemon
+
+```clojure
+(require '[clojure-libs.protocols.sftp.daemon :as daemon])
+
+(def service
+  (daemon/start! {:root "/srv/files"
+                  :host "127.0.0.1" :port 2022
+                  :host-key "/run/secrets/sftp-host-key"
+                  :users {"alice" (System/getenv "SFTP_ALICE_PASSWORD")}}))
+;; On application shutdown:
+(.close service)
+```
+
+`start!` returns a `Closeable` daemon. `create-daemon` returns the same object
+without binding a listener. Its `:server` is the configured MINA `SshServer`.
+Both own one shared filesystem backend per daemon, keeping append coordination
+across authenticated sessions. All users share that root and the server's OS
+permissions, without per-user ACLs. Stop destroys active commands, waits for subsystem
+threads, stops MINA and closes the backend. Destroy and channel disconnect also
+close handles and streams. Exit callbacks run once, with 0 for EOF/destroy and
+1 for malformed protocol or I/O failure.
+
+Configuration requires `:root`, either `:host-key` or `:key-provider`, and explicit
+authentication. Defaults are host `127.0.0.1` and port `2022`. Port 0 is supported.
+`:users` is a username/password map, with passwords of 16..1024 characters.
+Alternatively provide `:usernames #{"alice"}` and
+`:authenticate (fn [username password session] ...)`, returning exactly true to
+accept. Unknown users, anonymous/demo names, short passwords and callback errors
+are rejected. There are no default credentials or anonymous/none authentication.
+Password comparisons use the JDK's constant-time comparison, not a custom hash.
+
+`host-key-provider` only loads existing owner-only regular files, never generates
+or writes keys. Missing, invalid, public-only or undersized keys fail startup.
+RSA keys require at least 2048 bits. ECDSA and Ed25519 are supported too.
+For encrypted keys or external storage, supply a read-only MINA `KeyPairProvider`
+as `:key-provider`. Keys are loaded once at startup with a nil session context.
+MINA's generating host-key providers are rejected before loading.
+
+`subsystem-factory` adapts a caller-owned backend into a `Closeable`
+`SubsystemFactory`. The factory owns its commands, not that supplied backend.
+It uses the existing `server/serve!`, not MINA's separate SFTP filesystem layer.
+Shell, exec, agent/X11/TCP forwarding and non-session channels are disabled.
+MINA supplies transport algorithms, with SHA-1 signatures/MACs removed and no
+legacy-algorithm or host-verification bypass options.
+
+## CLI and credentials
+
+```sh
+clojure -M:daemon --root /srv/files --host-key /run/secrets/sftp-host-key \
+  --user alice --password-env SFTP_ALICE_PASSWORD --host 127.0.0.1 --port 2022
+clojure -M:daemon --config /etc/sftp-daemon.edn
+clojure -M:daemon --help
+```
+
+An EDN config can define several users:
+
+```clojure
+{:root "/srv/files" :host-key "/run/secrets/sftp-host-key"
+ :host "127.0.0.1" :port 2022
+ :users {"alice" {:password-env "SFTP_ALICE_PASSWORD"}
+         "bob" {:password-file "/run/secrets/sftp-bob-password"}}}
+```
+
+Individual CLI options accept `--password-env` or `--password-file`, never a
+password value. Configure environment variables through your service/secret
+manager. Password files contain the plaintext secret, with one optional final
+newline. They and host-key files must use mode 0600 or 0400 and cannot be symlinks.
+Use long, unique secrets and keep keys/password files outside the served root.
+Environment variables and in-memory credentials remain visible to the process
+owner. Use the callback API for an external credential verifier if needed.
+The CLI waits until shutdown and closes its listener, commands and backend.
+
+The existing raw stdin/stdout entry point is unchanged:
 
 ```sh
 clojure -M:subsystem /srv/files
 ```
 
-This reads and writes raw SFTP packets on stdin/stdout. Unlike upstream `sftpd`,
-it is not a network listener or SSH daemon. It has no password callback, host-key
-loading, authentication flags or SSH configuration. An embedding transport owns
-those responsibilities. There is deliberately no demo password.
+This separate alias reads/writes raw SFTP packets, without an SSH listener.
+
+## Parity gaps
 
 Upstream high-level file and directory operations are covered. Differences are
 serial rather than pipelined client calls, no Go context cancellation, rejected
-symlink following, non-recursive mkdir/rmdir, and the transport-free CLI.
+symlink following and non-recursive mkdir/rmdir. The daemon uses explicit named
+users instead of upstream's shared demo password. CLI config uses EDN, not TOML,
+and `--host`/`--port` replace `-addr`. Keys use `--host-key`, not `-hostkey`.
 Neither this server nor the upstream server implements setstat, fsetstat,
 realpath, readlink, symlink or extension requests. They return status 8 here.
-No external-server interoperability or SSH transport has been tested.
+No SSH handshake, SSH authentication exchange or external-server interoperability
+has been tested. There are deliberately no SSH client connections, even loopback.
 
 ## Test
 
@@ -137,6 +215,8 @@ clojure -M:test
 Tests use in-process duplex pipes and byte channels, never SSH connections.
 They exercise binary transfers, offsets, append, rename, stat, paged directories,
 status errors, handle limits, shutdown, malformed frames, and traversal/symlink
-confinement including concurrent directory-to-symlink swaps.
+confinement including concurrent directory-to-symlink swaps. Daemon tests call
+auth/key providers directly and drive actual MINA `Command` objects using local
+streams. Listener lifecycle tests bind ports but make zero connections.
 
 MIT licence, matching upstream.

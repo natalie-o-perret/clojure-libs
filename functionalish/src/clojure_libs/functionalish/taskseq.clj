@@ -1,20 +1,47 @@
 (ns clojure-libs.functionalish.taskseq
   "Synchronous, reusable, fallible push sequences. A source is (fn [token yield!] error-or-nil)."
   (:refer-clojure :exclude [take])
-  (:import [java.util.concurrent CancellationException]))
+  (:import [java.time Duration Instant]
+           [java.util.concurrent CancellationException TimeoutException]))
 
-(defn cancellation-token [] (atom nil))
+(defn- nano-time [] (System/nanoTime))
+
+(defn cancellation-token
+  "Create a token, optionally with an Instant deadline or a Duration timeout from now."
+  ([] (atom nil))
+  ([deadline]
+   (let [started (nano-time)
+         ^Duration timeout (cond
+                             (instance? Instant deadline) (Duration/between (Instant/now) deadline)
+                             (instance? Duration deadline) deadline
+                             :else (throw (IllegalArgumentException.
+                                           "taskseq: deadline must be an Instant or Duration")))
+         ;; Duration.toNanos overflows for distant deadlines.
+         timeout-nanos (max 0 (+' (*' (.getSeconds timeout) 1000000000) (.getNano timeout)))]
+     (atom nil :meta {::started started
+                      ::timeout-nanos timeout-nanos
+                      ::deadline-cause (TimeoutException. "taskseq: deadline exceeded")}))))
+
+(defn cancellation-cause
+  "Observe cancellation or expiry. The first recorded cause is retained by identity."
+  [token]
+  (when token
+    (or @token
+        (let [{::keys [started timeout-nanos deadline-cause]} (meta token)]
+          (when (and deadline-cause
+                     (>= (unchecked-subtract (long (nano-time)) (long started)) timeout-nanos))
+            (compare-and-set! token nil deadline-cause)
+            @token)))))
 
 (defn cancel!
-  "Cancel once. An optional Throwable records the original reason."
+  "Cancel once, checking expiry first. An optional Throwable records the original reason."
   ([token] (cancel! token (CancellationException. "taskseq: cancelled")))
   ([token cause]
    (when-not (instance? Throwable cause)
      (throw (IllegalArgumentException. "taskseq: cancellation cause must be a Throwable")))
-   (compare-and-set! token nil cause)
-   @token))
-
-(defn cancellation-cause [token] (when token @token))
+   (or (cancellation-cause token)
+       (do (compare-and-set! token nil cause)
+           @token))))
 
 (defn check-cancelled! [token]
   (when-let [cause (cancellation-cause token)] (throw cause)))

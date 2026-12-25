@@ -19,7 +19,7 @@ Each directory has its own `deps.edn` and can be used independently.
 | [api-docs](api-docs) | OpenAPI 3.1, HTTP routing and documentation UIs |
 | [protocols/ftp](protocols/ftp) | FTP and FTPS |
 | [protocols/irc](protocols/irc) | IRC messages, clients, servers and bouncers |
-| [protocols/sftp](protocols/sftp) | SFTP framing, clients and server subsystems |
+| [protocols/sftp](protocols/sftp) | SFTP framing, clients, server subsystems and SSH daemon |
 | [protocols/torrent](protocols/torrent) | BEP 3 BitTorrent |
 
 See [PORTING.md](PORTING.md) and each module's README for compatibility details
@@ -81,4 +81,5 @@ module dependencies do not include development tooling.
 
 ## Licence
 
-MIT, like the Go source. Third-party dependencies retain their own licences.
+MIT, like the Go source. Third-party dependencies and bundled UI assets retain
+their own licences. See [the UI notices](api-docs/THIRD_PARTY_NOTICES.md).

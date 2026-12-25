@@ -111,8 +111,9 @@
             (.writeInt (DataOutputStream. (.getOutputStream socket)) 101)
             (is (thrown? Exception (dcc/await! sender 2000))))
           (finally (dcc/cancel! sender))))
-      (is (thrown? Exception (dcc/receive! (dcc/parse-send "file.bin 2130706433 0 100 42") (str dir)
-                                           {:allow-address? (constantly true)})))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"DCC negotiation requires"
+                            (dcc/receive! (dcc/parse-send "file.bin 2130706433 0 100 42") (str dir)
+                                          {:allow-address? (constantly true)})))
       (finally (support/delete-temp! dir)))))
 
 (deftest xdcc-serving-slots-and-ircx-download-entry-point

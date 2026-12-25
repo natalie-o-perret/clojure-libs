@@ -1,5 +1,6 @@
 (ns clojure-libs.sql.query-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
             [clojure-libs.sql.query :as sql]
             [clojure-libs.sql.scan :as scan])
   (:import [java.lang.reflect InvocationHandler InvocationTargetException Proxy]
@@ -62,7 +63,7 @@
                                   ["select * from users"])))
     (is (= [{:renamed "ALICE"}]
            (sql/query-all db (scan/mapper (scan/column "NAME" :name)
-                                          (scan/column "NAME" :renamed clojure.string/upper-case))
+                                          (scan/column "NAME" :renamed str/upper-case))
                           ["select name from users where id = ?" 1])))
     (sql/exec! db ["update users set name = ? where id = ?" nil 2])
     (is (= {:name nil} (sql/query-one db (scan/mapper (scan/column "NAME" :name))

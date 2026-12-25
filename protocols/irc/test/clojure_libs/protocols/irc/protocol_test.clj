@@ -1,5 +1,5 @@
 (ns clojure-libs.protocols.irc.protocol-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is]]
             [clojure.string :as str]
             [clojure-libs.protocols.irc.config :as config]
             [clojure-libs.protocols.irc.history :as history]
@@ -55,6 +55,21 @@
   (doseq [value ["" "a;b c\\d\r\ne" "é😀" "\\" "unknownq"]]
     (let [m {:command "PRIVMSG" :params ["nick" "hello"] :tags {"test" value}}]
       (is (= m (message/parse (message/format m)))))))
+
+(deftest ipv6-prefixes-only-allow-colons-in-the-host
+  (doseq [[wire prefix] [["nick!user@::1" {:nick "nick" :user "user" :host "::1"}]
+                         ["nick@2001:db8::1" {:nick "nick" :host "2001:db8::1"}]
+                         ["nick!user@::ffff:192.0.2.1" {:nick "nick" :user "user" :host "::ffff:192.0.2.1"}]]]
+    (is (= prefix (message/parse-prefix wire)))
+    (is (= wire (message/format-prefix prefix)))
+    (let [msg {:prefix prefix :command "PRIVMSG" :params ["#v6" "hello"]}]
+      (is (= msg (message/parse (message/format msg))))))
+  (doseq [wire [nil "" ":nick" "ni:ck" "nick!us:er" "ni:ck!user@::1" "nick!us:er@::1"
+                "@::1" "nick!user@" "nick!user@::1 other" "nick!user@::1\r\nQUIT" "nick!user@::1\u0000"]]
+    (is (thrown? clojure.lang.ExceptionInfo (message/parse-prefix wire)) (pr-str wire)))
+  (doseq [prefix [{:nick "ni:ck" :host "::1"} {:nick "nick" :user "us:er" :host "::1"}
+                  {:nick "nick@::1"} {:nick "nick" :user "user@::1"}]]
+    (is (thrown? clojure.lang.ExceptionInfo (message/format-prefix prefix)))))
 
 (deftest unicode-and-locale-boundaries
   (is (thrown? java.nio.charset.CharacterCodingException (message/utf8-size (str (char 0xd800)))))
@@ -162,7 +177,7 @@
     (is (thrown? clojure.lang.ExceptionInfo
                  (config/prepare {:server {:accounts {"Alice" {:password-hash hash} "alice" {:password-hash hash}}}})))
     (is (thrown? clojure.lang.ExceptionInfo (config/prepare {:server {:sts {:port 6697}}})))
-    (is (thrown? clojure.lang.ExceptionInfo (config/prepare {:server {:accounts {"alice" {:password-hash hash :host "unported"}}}})))
+    (is (thrown? clojure.lang.ExceptionInfo (config/prepare {:server {:allow-insecure-auth? true :accounts {"alice" {:password-hash hash :host "bad host"}}}})))
     (is (thrown? clojure.lang.ExceptionInfo (config/prepare {:bouncer {:users {"a" {:password-hash "plaintext"}}}}))))
   (is (= {:server {:name "irc.test"}} (config/parse "{:server {:name \"irc.test\"}}" :edn)))
   (doseq [[text type] [["#evil {}" :edn] ["{} {}" :edn] ["[server\n" :toml] ["#=(System/exit 0)" :edn]]]

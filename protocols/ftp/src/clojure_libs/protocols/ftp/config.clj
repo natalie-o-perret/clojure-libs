@@ -34,7 +34,13 @@
           server (or server {})]
       (known! config #{:server :root :users :tls})
       (known! server #{:name :listen :host :port :banner :welcome-message :passive-port-start
-                       :passive-port-end :max-connections :idle-timeout-seconds})
+                       :passive-port-end :max-connections :idle-timeout-seconds :active :shutdown-timeout-ms})
+      (when (and (contains? server :active) (not (boolean? (:active server))))
+        (throw (ex-info "Server active must be a boolean" {})))
+      (when (contains? server :shutdown-timeout-ms)
+        (let [timeout (:shutdown-timeout-ms server)]
+          (when-not (and (integer? timeout) (<= 0 timeout Integer/MAX_VALUE))
+            (throw (ex-info "Invalid shutdown timeout" {})))))
       (when-not (or (nil? users) (vector? users)) (throw (ex-info "Users must be an array of tables" {})))
       (doseq [user users]
         (known! user #{:name :password :home :write :write?})
@@ -44,7 +50,8 @@
         (known! tls #{:mode :keystore :password :type})
         (when-not (#{"explicit" "implicit"} (get tls :mode "explicit"))
           (throw (ex-info "TLS mode must be explicit or implicit" {}))))
-      (merge (if (:listen server) (dissoc defaults :host :port) defaults) server
+      (merge (if (:listen server) (dissoc defaults :host :port) defaults)
+             (cond-> (dissoc server :active) (contains? server :active) (assoc :active? (:active server)))
              {:root root :users (mapv #(-> % (assoc :write? (or (:write %) (:write? %) false)) (dissoc :write)) users)}
              (when tls {:tls (update tls :mode #(keyword (or % "explicit")))})))))
 

@@ -102,11 +102,49 @@ spec. Go's source analyser is not relevant to dynamic Clojure.
                     :config {:filter true :persistAuthorization true}}))
 ```
 
-Both return Ring handlers for GET/HEAD. Scalar uses a pinned 1.53.0 CDN asset and
-Swagger UI uses pinned 5.19.0 assets. No third-party bundles are copied into this
-module. Browsers need network access to the CDN by default. Override `:js-url`,
-and Swagger's `:preset-url` and `:css-url`, for self-hosting or stricter policies.
-Pinned CDN dependencies still carry supply-chain risk.
+Both return Ring handlers for GET/HEAD. The default pages serve the exact browser
+bundles vendored in the pinned upstream revision from classpath resources. They
+need no CDN access. The default assets are `/scalar.js`, `/swagger-ui-bundle.js`,
+`/swagger-ui-standalone-preset.js`, and `/swagger-ui.css`. Scalar's
+`withDefaultFonts` defaults to false to avoid remote font requests. Swagger's
+`validatorUrl` defaults to null to disable its online validator. Both can be
+overridden in `:config`.
+
+For application subpaths, pass the same mount path to the handler and the outer
+router. Both the mount URL and its trailing-slash form serve the page. Other paths
+return 404 unless they name a bundled asset or licence file.
+
+```clojure
+(def docs (scalar/handler {:mount-path "/app/docs"
+                           :spec-url "spec/openapi.json"}))
+;; Mount docs at /app/docs and /app/docs/* in the application's Ring router.
+;; The page loads /app/docs/scalar.js and /app/docs/spec/openapi.json.
+```
+
+Relative asset overrides, spec URLs, multi-spec source URLs, and branding URLs
+resolve against the mount directory. Absolute URLs stay absolute. Override
+`:js-url`, and Swagger's `:preset-url` and `:css-url`, to use a CDN or self-hosted
+assets. Each override disables the corresponding local bundle route. The
+application must serve any self-hosted override. A missing asset never gets an
+HTML page in its place.
+
+`scalar/default-js-url` retains its pinned CDN URL for compatibility. It is now
+an explicit override, not the handler's default. `swagger/asset-base` retains its
+pinned CDN base URL. Remote assets require browser network access and still carry
+supply-chain risk.
+
+Bundled assets return their exact bytes through InputStream response bodies,
+with content types, Content-Length, nosniff, and strong content ETags. Unversioned
+asset paths use `public, max-age=0, must-revalidate` rather than immutable caching.
+If-None-Match supports 304 responses. HEAD has the same headers and no body. HTML
+uses `no-cache`. Known paths reject other methods with 405 and an Allow header.
+
+The Clojure source and Scalar assets use the MIT licence. Swagger UI assets use
+Apache 2.0 and retain their bundled dependency notices. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [NOTICE](NOTICE), and [LICENSES](LICENSES/).
+Copies of the exact upstream notices are also packaged and served beneath the
+mount path, including `/LICENSES/Scalar-MIT.txt`, `/LICENSES/Apache-2.0.txt`,
+`/NOTICE`, `/THIRD_PARTY_NOTICES.md`, and Swagger's adjacent `.LICENSE.txt` files.
 
 `:config` passes through JSON options. Scalar also supports `:sources` for
 multiple specs, replacing `:spec-url`. Scalar agent and MCP features are disabled
@@ -114,12 +152,27 @@ by default. Common page options are `:title`, `:dark-mode?`, `:nonce`, `:env-bad
 and `:branding` with `:title`, `:subtitle`, `:logo-url`, `:logo-alt`, `:favicon-url`,
 and `:favicon-type`. Plain text and JSON are escaped for their HTML/script context.
 Asset and branding URLs reject executable schemes. Configuration is trusted
-application data. Raw JavaScript interceptors and arbitrary HTML templates are
-intentionally not supported. Use your own page if you need executable extensions.
+application data. Scalar's custom CSS and other non-executable upstream options
+remain available through `:config`.
+
+Swagger's `:request-headers` is a data-only equivalent of the common upstream
+request-interceptor header example. It adds fixed headers while preserving other
+request headers. Names and values are validated and safely serialised.
+
+```clojure
+(swagger/handler {:request-headers {"X-Client" "api-docs"}})
+```
+
+Headers are visible in the page and apply to Swagger requests, including spec
+requests. Do not embed private credentials. Browser restrictions on request
+headers still apply. Raw JavaScript interceptor bodies, executable `WithOption`
+values, and arbitrary `WithTemplate` HTML are not accepted as options. Use an
+application-owned page for arbitrary executable extensions, with normal escaping
+and content security policy checks.
 
 Ported from `go-libs/api-docs` at revision
 `71d13e4567caa8d5edbb2cd3ec5382b40a54f0f7`. Go type reflection, Go framework
-adapters, and bundled browser assets are replaced by explicit schemas, Ring, and
-pinned assets. The router is synchronous and does not include an HTTP server.
+adapters, and Go embedding are replaced by explicit schemas, Ring, and classpath
+resources. The router is synchronous and does not include an HTTP server.
 
 Run `clojure -M:test` in this directory.

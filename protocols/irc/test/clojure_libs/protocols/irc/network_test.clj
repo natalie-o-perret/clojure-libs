@@ -1,6 +1,5 @@
 (ns clojure-libs.protocols.irc.network-test
-  (:require [clojure.test :refer [deftest is testing]]
-            [clojure.string :as str]
+  (:require [clojure.test :refer [deftest is]]
             [clojure-libs.protocols.irc.client :as client]
             [clojure-libs.protocols.irc.message :as message]
             [clojure-libs.protocols.irc.sasl :as sasl]
@@ -47,13 +46,13 @@
         (is (= (str "-" batch) (message/param (support/take-message! b (support/command? "BATCH")) 0))))
       (is (= 3 (count (get-in @(:state srv) [:channels "#test" :history]))))
       (client/send-command! outsider "CHATHISTORY" "LATEST" "#test" "*" "2")
-      (is (= "#test" (message/param (support/take-message! outsider (support/command? "442")) 1)))
+      (is (= ["CHATHISTORY" "INVALID_TARGET"] (subvec (:params (support/take-message! outsider (support/command? "FAIL"))) 0 2)))
       (client/send! a {:command "TAGMSG" :params ["bob"] :tags {"+typing" "active" "admin" "true"}})
       (let [tag (support/take-message! b (support/command? "TAGMSG"))]
         (is (= "active" (get-in tag [:tags "+typing"])))
         (is (nil? (get-in tag [:tags "admin"]))))
-      (client/send-command! outsider "OPER" "admin" "not-supported")
-      (is (= "OPER" (message/param (support/take-message! outsider (support/command? "421")) 1)))
+      (client/send-command! outsider "NOTACOMMAND")
+      (is (= "NOTACOMMAND" (message/param (support/take-message! outsider (support/command? "421")) 1)))
       (client/send-command! a "PRIVMSG" "bob" (apply str (repeat 490 "x")))
       (support/take-message! a (support/command? "417"))
       (client/send-command! b "PING" "recipient-survived")

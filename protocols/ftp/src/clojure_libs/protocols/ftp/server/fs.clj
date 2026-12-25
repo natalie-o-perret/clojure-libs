@@ -4,7 +4,7 @@
   (:import [java.io File]
            [java.nio.file Files LinkOption Path]
            [org.apache.ftpserver.filesystem.nativefs.impl NativeFileSystemView NativeFtpFile]
-           [org.apache.ftpserver.ftplet FileSystemFactory FileSystemView FtpFile User]))
+           [org.apache.ftpserver.ftplet FileSystemFactory FileSystemView FtpException FtpFile User]))
 
 (defn root-path [root]
   (when-not root (throw (ex-info "A filesystem root is required" {})))
@@ -55,19 +55,23 @@
                (mapv #(guarded-file root user %))))))))
 
 (defn factory
-  "Apache FileSystemFactory. Every user's configured home is its virtual root."
-  []
-  (reify FileSystemFactory
-    (createFileSystemView [_ user]
-      (let [root (root-path (.getHomeDirectory ^User user))
-            native (NativeFileSystemView. user false)]
-        (reify FileSystemView
-          (getHomeDirectory [_] (guarded-file root user (.getHomeDirectory native)))
-          (getWorkingDirectory [_] (guarded-file root user (.getWorkingDirectory native)))
-          (getFile [_ path] (guarded-file root user (.getFile native path)))
-          (changeWorkingDirectory [_ path]
-            (let [file (.getFile native path)]
-              (and (safe? root ^File (.getPhysicalFile file))
-                   (.changeWorkingDirectory native path))))
-          (isRandomAccessible [_] true)
-          (dispose [_] (.dispose native)))))))
+  "Every user's home is its virtual root. Optional root also confines custom UserManagers."
+  ([] (factory nil))
+  ([root]
+   (let [boundary (when root (root-path root))]
+     (reify FileSystemFactory
+       (createFileSystemView [_ user]
+         (let [root (root-path (.getHomeDirectory ^User user))
+               _ (when (and boundary (not (.startsWith root ^Path boundary)))
+                   (throw (FtpException. "User home escapes FTP root")))
+               native (NativeFileSystemView. user false)]
+           (reify FileSystemView
+             (getHomeDirectory [_] (guarded-file root user (.getHomeDirectory native)))
+             (getWorkingDirectory [_] (guarded-file root user (.getWorkingDirectory native)))
+             (getFile [_ path] (guarded-file root user (.getFile native path)))
+             (changeWorkingDirectory [_ path]
+               (let [file (.getFile native path)]
+                 (and (safe? root ^File (.getPhysicalFile file))
+                      (.changeWorkingDirectory native path))))
+             (isRandomAccessible [_] true)
+             (dispose [_] (.dispose native)))))))))

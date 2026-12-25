@@ -2,7 +2,7 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing]]
+            [clojure.test :refer [deftest is]]
             [clojure-libs.api-docs.cli :as cli]
             [clojure-libs.api-docs.openapi :as api])
   (:import [java.io ByteArrayInputStream]

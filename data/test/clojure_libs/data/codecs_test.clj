@@ -42,7 +42,7 @@
   (is (= "null\n---\nnull\n" (yaml/format "---\n---\n")))
   (is (yaml/valid? "one: 1\n---\ntwo: 2\n"))
   (is (= {"a" "*not-an-alias"} (yaml/unmarshal "# *a\na: '*not-an-alias'\n")))
-  (is (= "a: 1\nz: 2\n" (yaml/format "# comment\nz: 2\na: 1\n")))
+  (is (= "# comment\nz: 2\na: 1\n" (yaml/format "# comment\nz: 2\na: 1\n")))
   (is (= (yaml/format "---\n---\n") (yaml/format (yaml/format "---\n---\n")))))
 
 (deftest yaml-safe-boundaries

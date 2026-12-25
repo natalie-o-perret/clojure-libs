@@ -6,7 +6,7 @@
            [java.nio ByteBuffer]
            [java.nio.charset CodingErrorAction StandardCharsets]
            [java.security KeyStore]
-           [java.util.concurrent ArrayBlockingQueue TimeUnit]
+           [java.util.concurrent ArrayBlockingQueue]
            [javax.net.ssl KeyManagerFactory SSLContext SSLServerSocket SSLSocket TrustManagerFactory]))
 
 (defn thread! [name f]
@@ -58,7 +58,21 @@
 (defn close-peer! [peer]
   (when (compare-and-set! (:closed? peer) false true)
     (try (.close ^Socket (:socket peer)) (catch Exception _))
-    (when-let [^Thread writer @(:writer peer)] (.interrupt writer)))
+    (when-let [^Thread writer @(:writer peer)] (.interrupt writer))
+    (deliver (:closed peer) true))
+  nil)
+
+(defn drain-close!
+  "Queue a FIFO flush/close barrier. A daemon closes stalled or full writers within timeout-ms."
+  [peer timeout-ms]
+  (when-not (and (integer? timeout-ms) (<= 1 timeout-ms Integer/MAX_VALUE))
+    (throw (ex-info "Invalid drain timeout" {})))
+  (locking (:queue peer)
+    (when (and (not @(:closed? peer)) (compare-and-set! (:draining? peer) false true))
+      (let [queued? (.offer ^ArrayBlockingQueue (:queue peer) ::close)]
+        (thread! "irc-drain-deadline"
+                 #(do (when queued? (deref (:closed peer) timeout-ms nil))
+                      (close-peer! peer))))))
   nil)
 
 (defn peer
@@ -69,25 +83,35 @@
   (.setTcpNoDelay socket true)
   (let [peer {:socket socket :input (BufferedInputStream. (.getInputStream socket))
               :queue (ArrayBlockingQueue. (int queue-size)) :closed? (atom false)
+              :draining? (atom false) :closed (promise)
               :writer (atom nil) :write-error (atom nil)}]
     (reset! (:writer peer)
             (thread! "irc-writer"
                      (fn []
                        (try
                          (let [out (.getOutputStream socket)]
-                           (while (not @(:closed? peer))
-                             (let [^bytes bytes (.take ^ArrayBlockingQueue (:queue peer))]
-                               (.write out bytes) (.flush out))))
+                           (loop []
+                             (when-not @(:closed? peer)
+                               (let [item (.take ^ArrayBlockingQueue (:queue peer))]
+                                 (if (= ::close item) (.flush out)
+                                     (do (.write out ^bytes item) (.flush out) (recur)))))))
                          (catch InterruptedException _)
                          (catch Exception e (reset! (:write-error peer) e))
                          (finally (close-peer! peer))))))
     peer))
 
-(defn send! [peer msg]
+(defn enqueue!
+  "Nonblocking enqueue only. Returns false when closed, draining or full. Never closes the socket."
+  [peer msg]
   (let [bytes (.getBytes (str (message/format msg) "\r\n") StandardCharsets/UTF_8)]
-    (when (or @(:closed? peer) (not (.offer ^ArrayBlockingQueue (:queue peer) bytes)))
-      (close-peer! peer)
-      (throw (ex-info "IRC peer closed or write queue full" {:type ::closed}))))
+    (locking (:queue peer)
+      (and (not @(:closed? peer)) (not @(:draining? peer)) (.offer ^ArrayBlockingQueue (:queue peer) bytes)))))
+
+(defn send! [peer msg]
+  (let [[sent? draining?] (locking (:queue peer) [(enqueue! peer msg) @(:draining? peer)])]
+    (when-not sent?
+      (when-not draining? (close-peer! peer))
+      (throw (ex-info "IRC peer closed, draining or write queue full" {:type ::closed}))))
   nil)
 
 (defn read-message! [peer]
@@ -155,7 +179,10 @@
                                                 (try
                                                   (swap! peers assoc id peer)
                                                   (when @running? (handle peer))
-                                                  (finally (close-peer! peer))))
+                                                  (catch Exception e (close-peer! peer) (throw e))
+                                                  (finally
+                                                    (when @(:draining? peer) @(:closed peer))
+                                                    (close-peer! peer))))
                                               (catch Exception _)
                                               (finally
                                                 (.close socket)

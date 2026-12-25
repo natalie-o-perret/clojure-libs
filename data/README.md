@@ -69,17 +69,49 @@ of tables. Empty TOML formats as a newline.
 ```
 
 Each codec exports `eof`. Decoders are zero-argument functions. Encoders take one
-value, flush output and never close caller-owned streams. Decoders buffer at most
-8 Mi UTF-16 characters. JSON reads consecutive values. YAML reads documents
-separated by `---`. XML reads consecutive elements. TOML reads one whole document.
+value, flush output and never close caller-owned streams. JSON reads consecutive
+values. YAML reads documents separated by `---`. XML reads consecutive elements.
+TOML reads one whole document.
 YAML and XML stream constructors validate the entire buffered input before returning.
+
+JSON `new-decoder` reads `Reader` and `InputStream` inputs lazily and incrementally,
+without a total-stream cap. Each decode permits 8,388,608 UTF-16 characters,
+including separators, plus up to 4,096 characters of read-ahead. UTF-8 byte and
+character buffers are each 4,096 units. Depth is capped at 100, number tokens at
+1,000 characters and field names at 50,000. Strings and byte arrays retain the
+whole-input 8 Mi character cap, as do the other codecs' buffered inputs.
+Malformed UTF-8, parse errors and I/O errors are terminal for that decoder.
+Repeated EOF returns `eof`. Caller-owned inputs stay open, but read-ahead can
+consume bytes belonging to later values.
 
 YAML `unmarshal` requires one document. Use `documents` to decode a complete stream
 or `new-decoder` to consume its documents individually. `valid?` and `format` check
-the whole stream. Aliases, duplicate mapping keys and custom tags are rejected.
-YAML nesting is capped at 50. XML DTDs, external entities, schemas and XInclude are
+the whole stream. Formatting retains comments, mapping order, flow collections,
+quoted scalars and literal or folded block styles instead of re-encoding values.
+Empty documents format as `null`. Aliases, duplicate mapping keys and custom tags
+are rejected.
+YAML nesting is capped at 50 and each stream at 250000 syntax tokens.
+XML DTDs, external entities, schemas and XInclude are
 disabled. XML nesting is capped at 100 and attributes at 1000 per element. JSON
 nesting is capped at 100. Input limits also apply to strings and byte arrays.
+
+YAML untyped values use Go-style resolution: `yes`, `no`, `on` and `off` stay strings,
+while `true`, `True`, `TRUE` and the corresponding false forms become booleans.
+Sexagesimal values such as `1:20` stay strings. Both `0o77` and `0777` decode as octal,
+and `08` and `1e3` decode as floating-point values. Untyped quoted values remain strings.
+Dates and supported timestamps are calendar-checked. Explicit scalar tags must
+agree with their values. Unquoted legacy boolean words are valid string keys.
+Signed 64-bit integers decode as `Long`, unsigned values above that range as
+`BigInteger`. Decimal integer overflow follows the float64 fallback, then stays a
+string if out of float64 range. Overflow with a `0b`, `0o` or `0x` prefix stays a
+string. `%YAML` directives must specify `1.1`. Named tag handles are scoped to one
+document and can be redeclared independently in later documents.
+
+Timestamps decode as Date-compatible `java.sql.Timestamp` values with nanosecond
+precision. Their numeric timezone offset is available at
+`:clojure-libs.data.yaml/offset-seconds` in `meta` and survives marshaling.
+Longer fractional seconds truncate to nanoseconds. UTF-8 `!!binary` data decodes as
+a string, other binary data as a byte array. Byte arrays marshal as `!!binary`.
 
 XML uses an immutable document tree, preserving ordered mixed content:
 
@@ -141,17 +173,23 @@ escape sequences and C1 controls. `tree` and `table` expose those renderings dir
 
 ## Parity limits
 
-- YAML formatting is value-based. It drops comments, anchors, quoting choices and
-  mapping order rather than preserving YAML v3 nodes. SnakeYAML uses YAML 1.1
-  implicit scalar resolution, so values such as unquoted `yes` differ from Go YAML v3.
+- YAML output can differ in blank lines, comment or sequence indentation and
+  document marker layout. Scalar values, comments, explicit tags, quoting and
+  flow/block styles are retained, with Go-compatible multiline/tab normalisation.
+- JVM values do not expose Go's integer types or `time.Time` location objects.
+  Unsigned integers use `BigInteger`, timestamp offsets use metadata, and non-UTF-8
+  Go byte strings use byte arrays rather than replacement characters. Programmatic
+  integer inputs outside the signed/unsigned 64-bit range are rejected. Clojure
+  decimal inputs use float64 rounding. These are value-representation differences,
+  not permission to change source scalars during formatting.
 - YAML aliases and XML DTDs are deliberately unsupported. YAML duplicate keys fail
   validation. YAML `unmarshal` rejects extra documents instead of ignoring them.
 - XML uses document trees rather than Go struct tags. Attribute order is sorted,
   empty elements use explicit closing tags and XML declarations normalise to UTF-8
   version 1.0. Entity spelling and source attribute order are not retained.
-- Stream helpers are buffered functions, not upstream configurable encoder or
-  decoder objects. Go-specific encoder options and typed-struct decoding have no
-  direct equivalent here.
+- Stream helpers are functions, not upstream configurable encoder or decoder
+  objects. Only JSON decodes Readers and InputStreams incrementally. Go-specific
+  encoder options and typed-struct decoding have no direct equivalent here.
 - Traversal does not inspect mutable Java maps or lists. Clojure persistent maps
   and vectors cannot directly contain themselves, so there is no Go cycle-error API.
 - Pretty output follows the source's layout policies but is not a byte-for-byte
