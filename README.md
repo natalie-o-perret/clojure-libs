@@ -44,8 +44,16 @@ For a local checkout, add only the module you need to your application's `deps.e
 ;; => {"hello" "world"}
 ```
 
-Adjust the checkout path to your directory layout. Git consumers select the same
-module with `:deps/root "data"` and pin a full commit SHA.
+Adjust the checkout path to your directory layout. For a Git dependency, pin the
+initial port's full commit SHA:
+
+```clojure
+{:deps {org.clojure/clojure {:mvn/version "1.12.7"}
+        clojure-libs/data
+        {:git/url "https://github.com/natalie-o-perret/clojure-libs.git"
+         :git/sha "2fdbd02c78d8bfbe26be1bf5fd4dbb1ec0b6701e"
+         :deps/root "data"}}}
+```
 
 ## Development
 
