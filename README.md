@@ -45,13 +45,13 @@ For a local checkout, add only the module you need to your application's `deps.e
 ```
 
 Adjust the checkout path to your directory layout. For a Git dependency, pin the
-initial port's full commit SHA:
+latest code checkpoint's full commit SHA:
 
 ```clojure
 {:deps {org.clojure/clojure {:mvn/version "1.12.7"}
         clojure-libs/data
         {:git/url "https://github.com/natalie-o-perret/clojure-libs.git"
-         :git/sha "2fdbd02c78d8bfbe26be1bf5fd4dbb1ec0b6701e"
+         :git/sha "e2534fe2b5a2bf1e8ee3278db58cde7f50bd33b1"
          :deps/root "data"}}}
 ```
 
